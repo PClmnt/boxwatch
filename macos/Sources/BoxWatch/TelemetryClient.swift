@@ -4,47 +4,12 @@ import Security
 
 final class PinnedCertDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     private let expectedSha256: String
-    private let clientCredential: URLCredential?
 
-    init(expectedSha256: String, clientP12Path: String?) {
+    init(expectedSha256: String) {
         self.expectedSha256 = expectedSha256
             .lowercased()
             .replacingOccurrences(of: ":", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.clientCredential = Self.loadClientCredential(path: clientP12Path)
-    }
-
-    private static func loadClientCredential(path: String?) -> URLCredential? {
-        let resolved: String
-        if let path, !path.isEmpty {
-            resolved = (path as NSString).expandingTildeInPath
-        } else {
-            resolved = ConfigStore.configDirectory.appendingPathComponent("client.p12").path
-        }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: resolved)) else {
-            return nil
-        }
-        var items: CFArray?
-        var status: OSStatus = errSecAuthFailed
-        for pass in ["boxwatch", ""] {
-            let options: NSDictionary = [kSecImportExportPassphrase as String: pass]
-            items = nil
-            status = SecPKCS12Import(data as CFData, options, &items)
-            if status == errSecSuccess { break }
-        }
-        guard status == errSecSuccess,
-              let arr = items as? [[String: Any]],
-              let first = arr.first,
-              let identityObj = first[kSecImportItemIdentity as String] else {
-            return nil
-        }
-        let identity = identityObj as! SecIdentity
-        let certs = first[kSecImportItemCertChain as String] as? [SecCertificate]
-        return URLCredential(identity: identity, certificates: certs, persistence: .forSession)
-    }
-
-    var hasClientIdentity: Bool {
-        clientCredential != nil
     }
 
     func urlSession(
@@ -52,18 +17,7 @@ final class PinnedCertDelegate: NSObject, URLSessionDelegate, @unchecked Sendabl
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        let method = challenge.protectionSpace.authenticationMethod
-
-        if method == NSURLAuthenticationMethodClientCertificate {
-            if let cred = clientCredential {
-                completionHandler(.useCredential, cred)
-            } else {
-                completionHandler(.performDefaultHandling, nil)
-            }
-            return
-        }
-
-        guard method == NSURLAuthenticationMethodServerTrust,
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust else {
             completionHandler(.performDefaultHandling, nil)
             return
@@ -92,6 +46,125 @@ final class PinnedCertDelegate: NSObject, URLSessionDelegate, @unchecked Sendabl
     }
 }
 
+private enum CurlMtlsClient {
+    struct Paths {
+        let clientCert: String
+        let clientKey: String
+        let serverCert: String?
+    }
+
+    static func resolvePaths(expectedServerSha256: String) -> Paths? {
+        let dir = ConfigStore.configDirectory
+        let certPath = dir.appendingPathComponent("client-cert.pem").path
+        let keyPath = dir.appendingPathComponent("client-key.pem").path
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: certPath), fm.fileExists(atPath: keyPath) else {
+            return nil
+        }
+
+        let serverCertCandidate = dir.appendingPathComponent("server-cert.pem").path
+        var verifiedServerCert: String? = nil
+        if fm.fileExists(atPath: serverCertCandidate),
+           let pem = try? String(contentsOfFile: serverCertCandidate, encoding: .utf8),
+           let der = pemToDer(pem) {
+            let hex = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+            let want = expectedServerSha256
+                .lowercased()
+                .replacingOccurrences(of: ":", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if want.isEmpty || hex == want {
+                verifiedServerCert = serverCertCandidate
+            }
+        }
+
+        return Paths(clientCert: certPath, clientKey: keyPath, serverCert: verifiedServerCert)
+    }
+
+    private static func pemToDer(_ pem: String) -> Data? {
+        let lines = pem
+            .split(whereSeparator: \.isNewline)
+            .filter { !$0.hasPrefix("-----") }
+            .joined()
+        return Data(base64Encoded: lines)
+    }
+
+    static func fetchStatus(url: String, paths: Paths, expectedServerSha256: String) async throws -> (Data, Int) {
+        try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+
+                var args = [
+                    "--silent",
+                    "--show-error",
+                    "--connect-timeout", "3",
+                    "--max-time", "4",
+                    "--cert", paths.clientCert,
+                    "--key", paths.clientKey,
+                    "-H", "Accept: application/json",
+                    "-w", "\n%{http_code}",
+                ]
+
+                if let serverCert = paths.serverCert {
+                    args += ["--cacert", serverCert]
+                } else if !expectedServerSha256.isEmpty {
+                    // Server cert PEM not cached yet; refuse unpinned fallback
+                    cont.resume(throwing: NSError(
+                        domain: "BoxWatch",
+                        code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "Missing ~/.config/boxwatch/server-cert.pem matching SHA-256 pin"]
+                    ))
+                    return
+                }
+                args.append(url)
+                proc.arguments = args
+
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                do {
+                    try proc.run()
+                } catch {
+                    cont.resume(throwing: error)
+                    return
+                }
+
+                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+
+                if proc.terminationStatus != 0 {
+                    let msg = String(data: errData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "curl failed (\(proc.terminationStatus))"
+                    cont.resume(throwing: NSError(
+                        domain: "BoxWatch",
+                        code: Int(proc.terminationStatus),
+                        userInfo: [NSLocalizedDescriptionKey: msg]
+                    ))
+                    return
+                }
+
+                // Split trailing "\n<http_code>"
+                guard let lastNewline = outData.lastIndex(of: 0x0A) else {
+                    cont.resume(throwing: NSError(
+                        domain: "BoxWatch",
+                        code: -2,
+                        userInfo: [NSLocalizedDescriptionKey: "Malformed response from collector"]
+                    ))
+                    return
+                }
+                let body = outData[..<lastNewline]
+                let codeStr = String(data: outData[outData.index(after: lastNewline)...], encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
+                let statusCode = Int(codeStr) ?? 0
+                cont.resume(returning: (Data(body), statusCode))
+            }
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class BoxWatchModel {
@@ -104,33 +177,28 @@ final class BoxWatchModel {
     var isRefreshing: Bool = false
 
     private var pollTask: Task<Void, Never>?
-    private var delegate: PinnedCertDelegate
     private var session: URLSession
 
     init() {
         let loaded = ConfigStore.load()
         self.config = loaded
-        let del = PinnedCertDelegate(expectedSha256: loaded.certSha256, clientP12Path: loaded.clientP12Path)
-        self.delegate = del
-        self.session = Self.makeSession(delegate: del)
+        self.session = Self.makeSession(pin: loaded.certSha256)
         startPolling()
     }
 
-    private static func makeSession(delegate: PinnedCertDelegate) -> URLSession {
+    private static func makeSession(pin: String) -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 4
         cfg.timeoutIntervalForResource = 6
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        return URLSession(configuration: cfg, delegate: PinnedCertDelegate(expectedSha256: pin), delegateQueue: nil)
     }
 
     func updateConfig(_ newConfig: BoxWatchConfig) {
         self.config = newConfig
         ConfigStore.save(newConfig)
         self.session.invalidateAndCancel()
-        let del = PinnedCertDelegate(expectedSha256: newConfig.certSha256, clientP12Path: newConfig.clientP12Path)
-        self.delegate = del
-        self.session = Self.makeSession(delegate: del)
+        self.session = Self.makeSession(pin: newConfig.certSha256)
         startPolling()
     }
 
@@ -149,11 +217,15 @@ final class BoxWatchModel {
     func refreshOnce() async {
         let base = config.collectorUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !base.isEmpty, let url = URL(string: "\(base)/v1/status") else {
+        let statusUrl = "\(base)/v1/status"
+        guard !base.isEmpty, let url = URL(string: statusUrl) else {
             errorMessage = "Configure collector URL in Settings"
             return
         }
-        guard !config.token.isEmpty || delegate.hasClientIdentity else {
+
+        let mtlsPaths = CurlMtlsClient.resolvePaths(expectedServerSha256: config.certSha256)
+        let useBearer = !config.token.isEmpty
+        guard useBearer || mtlsPaths != nil else {
             errorMessage = "Configure client certificate or bearer token in Settings"
             return
         }
@@ -161,25 +233,36 @@ final class BoxWatchModel {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        if !config.token.isEmpty {
-            req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-        }
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-
         do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else {
-                errorMessage = "Invalid HTTP response"
+            let data: Data
+            let statusCode: Int
+
+            if let paths = mtlsPaths, !useBearer {
+                (data, statusCode) = try await CurlMtlsClient.fetchStatus(
+                    url: statusUrl,
+                    paths: paths,
+                    expectedServerSha256: config.certSha256
+                )
+            } else {
+                var req = URLRequest(url: url)
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (d, resp) = try await session.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    errorMessage = "Invalid HTTP response"
+                    return
+                }
+                data = d
+                statusCode = http.statusCode
+            }
+
+            if statusCode == 401 {
+                errorMessage = "Unauthorized (check client cert or bearer token)"
                 return
             }
-            if http.statusCode == 401 {
-                errorMessage = "Unauthorized (check bearer token)"
-                return
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                errorMessage = "Collector returned HTTP \(http.statusCode)"
+            guard (200..<300).contains(statusCode) else {
+                errorMessage = "Collector returned HTTP \(statusCode)"
                 return
             }
 
