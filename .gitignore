@@ -1,4 +1,5 @@
 daemon/boxwatchd
+daemon/target/
 macos/.build/
 macos/.swiftpm/
 .DS_Store

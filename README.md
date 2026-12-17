@@ -1,6 +1,6 @@
 # BoxWatch
 
-Ultra-lightweight fleet telemetry daemon (pure C11) and native **macOS SwiftUI menu bar app** for monitoring Linux workstations and low-memory VPS boxes running AI coding agents.
+Ultra-lightweight fleet telemetry daemon (**pure Rust**, statically linked `musl`, ~1.6 MB total RSS / ~200 KB heap) and native **macOS SwiftUI menu bar app** for monitoring Linux workstations and low-memory VPS boxes running AI coding agents.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ Ultra-lightweight fleet telemetry daemon (pure C11) and native **macOS SwiftUI m
 ┌───────────────────┐     mTLS 1.3 + Cert Pinning      ┌─────────────────────────┐
 │  Linux Workstation│ ──── POST /v1/ingest (2s) ─────▶ │    Central Collector    │
 │  boxwatchd agent  │                                  │   boxwatchd collector   │
-│  (~2 MB cgroup)   │                                  │   (~1.6 MB anon RSS)    │
+│  (~1.6 MB RSS)    │                                  │   (~1.6 MB total RSS)   │
 └───────────────────┘                                  └────────────▲────────────┘
                                                                     │
                                                        mTLS 1.3 + Cert Pinning
@@ -21,10 +21,10 @@ Ultra-lightweight fleet telemetry daemon (pure C11) and native **macOS SwiftUI m
 ```
 
 ### Why it's ultra-lightweight
-- **`daemon/boxwatchd.c`** is a single pure C11 binary (~43 KB stripped) with zero runtime (no Node, Python, Go, or Docker) and zero subprocess forks (`ps`, `df`, `rocm-smi` are never spawned).
-- Reads `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/net/dev`, `/proc/[pid]/*`, `/sys/class/hwmon`, `/sys/class/drm`, and `statvfs("/")` directly.
-- Fixed-size static structs & 60-sample ring buffers per host — constant memory footprint forever, bounded by `systemd` (`MemoryHigh=24M`, `MemoryMax=48M`, `CPUQuota=10%`).
-- Built-in mutual TLS 1.2+/1.3 via OpenSSL with ECDSA P-256 certificates and SHA-256 certificate pinning (plus optional constant-time Bearer token auth).
+- **`daemon/`** compiles to a single **1.5 MB static Rust (`musl`) binary** with zero runtime (no Tokio, no OpenSSL, no glibc dependency) and zero subprocess forks (`ps`, `df`, `rocm-smi` are never spawned).
+- Uses a single-threaded `poll()` + `rustls` (`ring`) event loop, reading `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/net/dev`, `/proc/[pid]/*`, `/sys/class/hwmon`, `/sys/class/drm`, and `statvfs("/")` directly.
+- Fixed-capacity host store & 60-sample ring buffers — **~1.6 MB total `VmRSS` (~200 KB `RssAnon`)**, bounded by `systemd` (`MemoryHigh=8M`, `MemoryMax=16M`, `CPUQuota=10%`).
+- Built-in mutual TLS 1.2/1.3 via `rustls` with exact SHA-256 certificate pinning (plus optional constant-time Bearer token auth).
 
 ## Telemetry Collected
 - **CPU**: utilization %, iowait %, load averages (1m / 5m / 15m), core count, CPU temperature (when available)
@@ -37,11 +37,12 @@ Ultra-lightweight fleet telemetry daemon (pure C11) and native **macOS SwiftUI m
 
 ## Quick Commands
 
-### Build daemon locally
+### Build static Linux daemon (`x86_64-unknown-linux-musl`)
 ```bash
 make
 ./daemon/boxwatchd oneshot --id omarchy --label "Omarchy"
 ```
+Deploy the resulting static `daemon/boxwatchd` binary directly to any `x86_64` Linux VPS — no Rust toolchain or OpenSSL libraries required on the server.
 
 ### Install collector on a Linux VPS
 ```bash

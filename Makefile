@@ -1,19 +1,22 @@
-CC      ?= gcc
-CFLAGS  ?= -O2 -Wall -Wextra -std=c11 -pipe
-LDFLAGS ?= -lssl -lcrypto
+TARGET ?= x86_64-unknown-linux-musl
+CARGO  ?= $(shell command -v cargo 2>/dev/null || echo $$HOME/.cargo/bin/cargo)
+BIN    := daemon/target/$(TARGET)/release/boxwatchd
 
-BIN := daemon/boxwatchd
+.PHONY: all static native test clean
 
-.PHONY: all clean test
+all: static
 
-all: $(BIN)
+static:
+	cd daemon && CC_x86_64_unknown_linux_musl=gcc $(CARGO) build --release --target $(TARGET)
+	cp -f $(BIN) daemon/boxwatchd
 
-$(BIN): daemon/boxwatchd.c
-	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
-	strip --strip-unneeded $@ 2>/dev/null || true
+native:
+	cd daemon && $(CARGO) build --release
+	cp -f daemon/target/release/boxwatchd daemon/boxwatchd
 
-test: $(BIN)
-	./$(BIN) oneshot --id local-test --label "Local Test" | python3 -m json.tool | head -n 60
+test: static
+	./daemon/boxwatchd oneshot --id local-test --label "Local Test" | python3 -m json.tool | head -n 60
 
 clean:
-	rm -f $(BIN)
+	cd daemon && $(CARGO) clean
+	rm -f daemon/boxwatchd
