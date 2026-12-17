@@ -2,7 +2,7 @@ use crate::metrics::{get_self_rss_kb, now_unix_secs, Snapshot};
 use serde::Serialize;
 use std::collections::VecDeque;
 
-const MAX_HOSTS: usize = 8;
+const MAX_HOSTS: usize = 64;
 const HISTORY_LEN: usize = 60;
 
 #[derive(Debug, Clone)]

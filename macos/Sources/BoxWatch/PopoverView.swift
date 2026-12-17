@@ -4,11 +4,12 @@ import SwiftUI
 private enum BWPalette {
     static let surfaceBg = Color(red: 0.095, green: 0.108, blue: 0.128)
     static let cardBg = Color(red: 0.125, green: 0.140, blue: 0.165)
+    static let cardHoverBg = Color(red: 0.142, green: 0.158, blue: 0.186)
     static let tileBg = Color(red: 0.148, green: 0.165, blue: 0.192)
     static let hairline = Color.white.opacity(0.085)
     static let tileHairline = Color.white.opacity(0.075)
     static let textPrimary = Color.white.opacity(0.94)
-    static let textSecondary = Color.white.opacity(0.55)
+    static let textSecondary = Color.white.opacity(0.56)
     static let textMuted = Color.white.opacity(0.38)
 
     static let emerald = Color(red: 0.24, green: 0.85, blue: 0.48)
@@ -21,87 +22,224 @@ private enum BWPalette {
     static let coral = Color(red: 0.94, green: 0.34, blue: 0.34)
 }
 
+private struct ContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Keeps the MenuBarExtra NSWindow tightly fitted to the SwiftUI content height
+/// while anchoring its top edge directly underneath the macOS menu bar.
+private struct WindowSizeSync: NSViewRepresentable {
+    let width: CGFloat
+    let height: CGFloat
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { applySize(view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { applySize(nsView) }
+    }
+
+    private func applySize(_ view: NSView) {
+        guard let window = view.window else { return }
+        let targetH = max(120, min(620, ceil(height)))
+        let cur = window.frame
+        if abs(cur.height - targetH) < 1 && abs(cur.width - width) < 1 {
+            return
+        }
+        let newY = cur.maxY - targetH
+        window.setFrame(NSRect(x: cur.origin.x, y: newY, width: width, height: targetH), display: true, animate: false)
+    }
+}
+
 struct PopoverView: View {
     @Bindable var model: BoxWatchModel
     @State private var showSettings = false
-    @State private var selectedFilter: String = "all"
+    @State private var expandedHostId: String? = nil
+    @State private var searchQuery: String = ""
+    @State private var measuredBodyHeight: CGFloat = 150
 
-    private var filteredHosts: [HostEnvelope] {
-        if selectedFilter == "all" {
-            return model.hosts
+    private let popoverWidth: CGFloat = 388
+    private let headerHeight: CGFloat = 46
+    private let maxBodyHeight: CGFloat = 540
+
+    private var visibleHosts: [HostEnvelope] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return model.hosts }
+        return model.hosts.filter {
+            $0.metrics.label.lowercased().contains(q)
+                || $0.metrics.hostname.lowercased().contains(q)
+                || $0.id.lowercased().contains(q)
         }
-        let matching = model.hosts.filter { $0.id == selectedFilter }
-        return matching.isEmpty ? model.hosts : matching
+    }
+
+    private var clampedBodyHeight: CGFloat {
+        let fallback: CGFloat = showSettings ? 350 : max(96, CGFloat(max(1, model.hosts.count)) * 68 + 24)
+        let h = measuredBodyHeight > 10 ? measuredBodyHeight : fallback
+        return min(maxBodyHeight, max(88, h))
+    }
+
+    private var totalHeight: CGFloat {
+        headerHeight + 1 + clampedBodyHeight
     }
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+                .frame(height: headerHeight)
 
             Rectangle()
                 .fill(BWPalette.hairline)
                 .frame(height: 0.75)
 
-            if showSettings {
-                SettingsView(model: model) {
-                    showSettings = false
+            ScrollView(.vertical, showsIndicators: measuredBodyHeight > maxBodyHeight) {
+                Group {
+                    if showSettings {
+                        SettingsView(model: model) {
+                            showSettings = false
+                        }
+                    } else {
+                        hostListBody
+                    }
                 }
-            } else {
-                bodyContent
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: ContentHeightKey.self, value: proxy.size.height)
+                    }
+                )
             }
+            .frame(height: clampedBodyHeight)
         }
-        .frame(width: 406)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: popoverWidth, height: totalHeight, alignment: .top)
         .background(
             ZStack {
-                BWPalette.surfaceBg.opacity(0.94)
+                BWPalette.surfaceBg.opacity(0.95)
                 LinearGradient(
                     colors: [Color.white.opacity(0.045), Color.clear],
                     startPoint: .top,
                     endPoint: .center
                 )
+                WindowSizeSync(width: popoverWidth, height: totalHeight)
             }
         )
+        .onPreferenceChange(ContentHeightKey.self) { newHeight in
+            if newHeight > 10 {
+                measuredBodyHeight = newHeight
+            }
+        }
         .preferredColorScheme(.dark)
     }
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            // Left brand mark
-            HStack(spacing: 8) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.78))
+        HStack(spacing: 8) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.80))
 
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text("BoxWatch")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(BWPalette.textPrimary)
+            Text("BoxWatch")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(BWPalette.textPrimary)
 
-                        Circle()
-                            .fill(statusDotColor(model.worstHealth))
-                            .frame(width: 7, height: 7)
-                            .shadow(color: statusDotColor(model.worstHealth).opacity(0.65), radius: 4)
-                    }
+            Circle()
+                .fill(statusDotColor(model.worstHealth))
+                .frame(width: 6.5, height: 6.5)
+                .shadow(color: statusDotColor(model.worstHealth).opacity(0.65), radius: 3)
 
-                    Text(onlineSummaryText)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(BWPalette.textSecondary)
+            Text(onlineSummaryText)
+                .font(.system(size: 11))
+                .foregroundStyle(BWPalette.textSecondary)
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                Task { await model.refreshOnce() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(BWPalette.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Refresh now")
+
+            Button {
+                showSettings.toggle()
+            } label: {
+                Image(systemName: showSettings ? "xmark" : "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(showSettings ? BWPalette.textPrimary : BWPalette.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(showSettings ? "Close Settings" : "Settings")
+        }
+        .padding(.horizontal, 14)
+    }
+
+    private var onlineSummaryText: String {
+        if model.hosts.isEmpty {
+            return model.errorMessage == nil ? "connecting…" : "offline"
+        }
+        let online = model.hosts.filter { $0.health(serverTs: model.serverTs) != .offline }.count
+        return "\(online)/\(model.hosts.count) online"
+    }
+
+    private var hostListBody: some View {
+        VStack(spacing: 8) {
+            if let err = model.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(BWPalette.amber)
+                    Text(err)
+                        .font(.system(size: 11))
+                        .foregroundStyle(BWPalette.textPrimary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Settings") { showSettings = true }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                 }
+                .padding(9)
+                .background(BWPalette.amber.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(BWPalette.amber.opacity(0.30), lineWidth: 0.75)
+                )
             }
 
-            Spacer(minLength: 4)
-
-            // Center segmented filter pills ("All | Omarchy | Hetzner")
-            if !showSettings && model.hosts.count >= 2 {
-                HStack(spacing: 2) {
-                    filterPill(title: "All", id: "all")
-                    ForEach(model.hosts) { host in
-                        filterPill(title: host.metrics.shortTabTitle, id: host.id)
+            // Show quick search automatically when managing larger fleets (6+ boxes)
+            if model.hosts.count >= 6 {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(BWPalette.textMuted)
+                    TextField("Filter \(model.hosts.count) boxes…", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(BWPalette.textPrimary)
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(BWPalette.textMuted)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
                 .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
@@ -109,125 +247,30 @@ struct PopoverView: View {
                 )
             }
 
-            Spacer(minLength: 4)
-
-            // Right utility icons
-            HStack(spacing: 8) {
-                Button {
-                    Task { await model.refreshOnce() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(BWPalette.textSecondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Refresh now")
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showSettings.toggle()
-                    }
-                } label: {
-                    Image(systemName: showSettings ? "xmark" : "gearshape")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(showSettings ? BWPalette.textPrimary : BWPalette.textSecondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(showSettings ? "Close Settings" : "Settings")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-    }
-
-    private func filterPill(title: String, id: String) -> some View {
-        let active = selectedFilter == id
-        return Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                selectedFilter = id
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? BWPalette.textPrimary : BWPalette.textSecondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    active ? Color.white.opacity(0.14) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var onlineSummaryText: String {
-        if model.hosts.isEmpty {
-            return model.errorMessage == nil ? "connecting…" : "disconnected"
-        }
-        let online = model.hosts.filter { $0.health(serverTs: model.serverTs) != .offline }.count
-        return "\(online)/\(model.hosts.count) online"
-    }
-
-    @ViewBuilder
-    private var bodyContent: some View {
-        let cards = VStack(spacing: 12) {
-            if let err = model.errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(BWPalette.amber)
-                    Text(err)
-                        .font(.system(size: 11))
-                        .foregroundStyle(BWPalette.textPrimary)
-                        .lineLimit(3)
-                    Spacer()
-                    Button("Settings") { showSettings = true }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                }
-                .padding(10)
-                .background(BWPalette.amber.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(BWPalette.amber.opacity(0.32), lineWidth: 0.75)
-                )
-            }
-
             if model.hosts.isEmpty && model.errorMessage == nil {
-                VStack(spacing: 8) {
+                HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
                     Text("Connecting to collector…")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(BWPalette.textSecondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 36)
+                .padding(.vertical, 24)
             }
 
-            ForEach(filteredHosts) { host in
-                HostCardView(
+            ForEach(visibleHosts) { host in
+                let isExpanded = expandedHostId == host.id
+                HostAccordionRow(
                     host: host,
                     serverTs: model.serverTs,
-                    isExpanded: selectedFilter != "all"
-                )
+                    isExpanded: isExpanded
+                ) {
+                    expandedHostId = isExpanded ? nil : host.id
+                }
             }
         }
-        .padding(14)
-
-        if filteredHosts.count > 2 {
-            ScrollView {
-                cards
-            }
-            .frame(height: 580)
-        } else {
-            cards
-        }
+        .padding(11)
     }
 
     private func statusDotColor(_ health: BoxHealth) -> Color {
@@ -241,189 +284,245 @@ struct PopoverView: View {
     }
 }
 
-private struct HostCardView: View {
+private struct HostAccordionRow: View {
     let host: HostEnvelope
     let serverTs: Double
     let isExpanded: Bool
+    let onToggle: () -> Void
+
+    @State private var isHovering = false
+    @State private var showTopProcs = false
 
     private var m: HostMetrics { host.metrics }
     private var health: BoxHealth { host.health(serverTs: serverTs) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Card Header
-            HStack(alignment: .center, spacing: 9) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: dotColor.opacity(0.55), radius: 4)
+        VStack(alignment: .leading, spacing: 0) {
+            // Compact summary header (always shown; click to expand/collapse)
+            Button(action: onToggle) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 7.5, height: 7.5)
+                            .shadow(color: dotColor.opacity(0.55), radius: 3)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(m.label)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(BWPalette.textPrimary)
-                    Text(m.subtitleLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(BWPalette.textSecondary)
-                        .lineLimit(1)
-                }
+                        Text(m.label)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(BWPalette.textPrimary)
+                            .lineLimit(1)
 
-                Spacer()
+                        if m.agentCount > 0 {
+                            Text("\(m.agentCount)a")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(BWPalette.cpuCyan)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(BWPalette.cpuCyan.opacity(0.14), in: Capsule())
+                                .overlay(Capsule().strokeBorder(BWPalette.cpuCyan.opacity(0.35), lineWidth: 0.6))
+                        }
 
-                if health == .offline || health == .stale {
-                    Text("\(health.label) · \(Int(host.ageSeconds(serverTs: serverTs)))s")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(dotColor)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(dotColor.opacity(0.14), in: Capsule())
-                        .overlay(Capsule().strokeBorder(dotColor.opacity(0.35), lineWidth: 0.75))
-                } else {
-                    agentCountBadge
-                }
-            }
+                        Spacer(minLength: 6)
 
-            // CPU & Memory Sparkline Tiles
-            HStack(spacing: 10) {
-                metricTile(
-                    title: "CPU",
-                    value: String(format: "%.1f%%", m.cpuPct),
-                    subtitle: cpuDetailLine,
-                    tint: tintForPct(m.cpuPct, base: BWPalette.cpuCyan),
-                    history: host.cpuHistory
-                )
-                metricTile(
-                    title: "Memory",
-                    value: String(format: "%.1f%%", m.memPct),
-                    subtitle: String(format: "%.1f / %.1f GB", m.memUsedGb, m.memTotalGb),
-                    tint: tintForPct(m.memPct, base: BWPalette.ramViolet),
-                    history: host.memHistory
-                )
-            }
-
-            // Progress Bars: Swap (if active or single-host), Disk, GPU (if present)
-            VStack(spacing: 9) {
-                if m.swapTotalKb > 0 && (m.swapPct >= 5.0 || isExpanded || m.gpu == nil) {
-                    progressBarRow(
-                        label: "Swap",
-                        detail: String(format: "%.1f / %.1f GB · %.0f%%", m.swapUsedGb, m.swapTotalGb, m.swapPct),
-                        pct: m.swapPct,
-                        tint: m.swapPct > 65 ? BWPalette.amber : BWPalette.swapSlate
-                    )
-                }
-
-                progressBarRow(
-                    label: "Disk",
-                    detail: String(format: "%.0f / %.0f GB · %.0f%%", m.diskUsedGb, m.diskTotalGb, m.diskPct),
-                    pct: m.diskPct,
-                    tint: tintForPct(m.diskPct, base: BWPalette.diskTeal)
-                )
-
-                if let gpu = m.gpu {
-                    let tempStr = gpu.tempC.map { String(format: " · %.0f°C", $0) } ?? ""
-                    progressBarRow(
-                        label: "AMD GPU",
-                        detail: String(
-                            format: "%.0f%% · %.1f / %.0f GB VRAM%@",
-                            gpu.pct, gpu.vramUsedMb / 1024.0, gpu.vramTotalMb / 1024.0, tempStr
-                        ),
-                        pct: max(gpu.pct, gpu.vramPct),
-                        tint: BWPalette.gpuMint
-                    )
-                }
-            }
-
-            // Agents List (clean compact rows matching mockup)
-            if !m.agents.isEmpty {
-                Rectangle()
-                    .fill(BWPalette.hairline)
-                    .frame(height: 0.75)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    let displayAgents = Array(m.agents.prefix(isExpanded ? 8 : 3))
-                    ForEach(displayAgents) { proc in
-                        agentRow(proc)
-                    }
-                }
-            }
-
-            // Expanded single-box detail: Network + Top Processes + Daemon RSS
-            if isExpanded {
-                Rectangle()
-                    .fill(BWPalette.hairline)
-                    .frame(height: 0.75)
-
-                HStack(spacing: 12) {
-                    Label(HostMetrics.formatRate(m.netRxKbps), systemImage: "arrow.down")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(BWPalette.textSecondary)
-                    Label(HostMetrics.formatRate(m.netTxKbps), systemImage: "arrow.up")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(BWPalette.textSecondary)
-                    Spacer()
-                    Text(String(format: "boxwatchd %.1f MB", m.daemonRssMb))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(BWPalette.textMuted)
-                }
-
-                if !m.topProcs.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("TOP PROCESSES")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .tracking(0.6)
-                            .foregroundStyle(BWPalette.textMuted)
-
-                        ForEach(m.topProcs.prefix(5)) { p in
-                            HStack(spacing: 8) {
-                                Text(p.name)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(BWPalette.textPrimary.opacity(0.85))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                                Text(String(format: "%.1f%%", p.cpuPct))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(p.cpuPct >= 40 ? BWPalette.amber : BWPalette.textSecondary)
-                                Text(formatMemMb(p.memMb))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(BWPalette.textSecondary)
-                                    .frame(width: 48, alignment: .trailing)
+                        if health == .offline || health == .stale {
+                            Text("\(health.label) \(Int(host.ageSeconds(serverTs: serverTs)))s")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(dotColor)
+                        } else {
+                            HStack(spacing: 10) {
+                                compactStat(label: "CPU", value: "\(Int(m.cpuPct.rounded()))%", tint: tintForPct(m.cpuPct, base: BWPalette.cpuCyan))
+                                compactStat(label: "RAM", value: "\(Int(m.memPct.rounded()))%", tint: tintForPct(m.memPct, base: BWPalette.ramViolet))
+                                compactStat(label: "DSK", value: "\(Int(m.diskPct.rounded()))%", tint: tintForPct(m.diskPct, base: BWPalette.diskTeal))
                             }
+                        }
+
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(BWPalette.textMuted)
+                            .frame(width: 12)
+                    }
+
+                    // Three ultra-thin inline micro-bars when collapsed for instant visual scan across 10+ boxes
+                    if !isExpanded {
+                        HStack(spacing: 6) {
+                            microBar(pct: m.cpuPct, tint: tintForPct(m.cpuPct, base: BWPalette.cpuCyan))
+                            microBar(pct: m.memPct, tint: tintForPct(m.memPct, base: BWPalette.ramViolet))
+                            microBar(pct: m.diskPct, tint: tintForPct(m.diskPct, base: BWPalette.diskTeal))
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovering = $0 }
+
+            // Expanded Details Drawer
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 11) {
+                    Text(m.subtitleLine)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(BWPalette.textSecondary)
+                        .lineLimit(1)
+
+                    // CPU & Memory Sparkline Tiles
+                    HStack(spacing: 9) {
+                        metricTile(
+                            title: "CPU",
+                            value: String(format: "%.1f%%", m.cpuPct),
+                            subtitle: m.load.first.map { String(format: "load %.2f", $0) } ?? "\(m.cpuCores) cores",
+                            tint: tintForPct(m.cpuPct, base: BWPalette.cpuCyan),
+                            history: host.cpuHistory
+                        )
+                        metricTile(
+                            title: "Memory",
+                            value: String(format: "%.1f%%", m.memPct),
+                            subtitle: String(format: "%.1f / %.1f GB", m.memUsedGb, m.memTotalGb),
+                            tint: tintForPct(m.memPct, base: BWPalette.ramViolet),
+                            history: host.memHistory
+                        )
+                    }
+
+                    // Swap, Disk, GPU Bars
+                    VStack(spacing: 8) {
+                        if m.swapTotalKb > 0 {
+                            progressBarRow(
+                                label: "Swap",
+                                detail: String(format: "%.1f / %.1f GB · %.0f%%", m.swapUsedGb, m.swapTotalGb, m.swapPct),
+                                pct: m.swapPct,
+                                tint: m.swapPct > 65 ? BWPalette.amber : BWPalette.swapSlate
+                            )
+                        }
+
+                        progressBarRow(
+                            label: "Disk",
+                            detail: String(format: "%.0f / %.0f GB · %.0f%%", m.diskUsedGb, m.diskTotalGb, m.diskPct),
+                            pct: m.diskPct,
+                            tint: tintForPct(m.diskPct, base: BWPalette.diskTeal)
+                        )
+
+                        if let gpu = m.gpu {
+                            let tempStr = gpu.tempC.map { String(format: " · %.0f°C", $0) } ?? ""
+                            progressBarRow(
+                                label: "AMD GPU",
+                                detail: String(
+                                    format: "%.0f%% · %.1f / %.0f GB VRAM%@",
+                                    gpu.pct, gpu.vramUsedMb / 1024.0, gpu.vramTotalMb / 1024.0, tempStr
+                                ),
+                                pct: max(gpu.pct, gpu.vramPct),
+                                tint: BWPalette.gpuMint
+                            )
+                        }
+                    }
+
+                    // Active Agents
+                    if !m.agents.isEmpty {
+                        Rectangle().fill(BWPalette.hairline).frame(height: 0.75)
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(m.agents.prefix(6)) { proc in
+                                agentRow(proc)
+                            }
+                        }
+                    }
+
+                    // Footer: Network + Daemon RSS + optional Top Processes toggle
+                    Rectangle().fill(BWPalette.hairline).frame(height: 0.75)
+
+                    HStack(spacing: 10) {
+                        Label(HostMetrics.formatRate(m.netRxKbps), systemImage: "arrow.down")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(BWPalette.textSecondary)
+                        Label(HostMetrics.formatRate(m.netTxKbps), systemImage: "arrow.up")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(BWPalette.textSecondary)
+
+                        Spacer()
+
+                        Text(String(format: "rust %.1f MB", m.daemonRssMb))
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(BWPalette.textMuted)
+
+                        if !m.topProcs.isEmpty {
+                            Button {
+                                showTopProcs.toggle()
+                            } label: {
+                                Text(showTopProcs ? "Hide Procs" : "Top Procs")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(BWPalette.cpuCyan)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if showTopProcs && !m.topProcs.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(m.topProcs.prefix(5)) { p in
+                                HStack(spacing: 6) {
+                                    Text(p.name)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(BWPalette.textPrimary.opacity(0.85))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Text(String(format: "%.1f%%", p.cpuPct))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(p.cpuPct >= 40 ? BWPalette.amber : BWPalette.textSecondary)
+                                    Text(formatMemMb(p.memMb))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(BWPalette.textSecondary)
+                                        .frame(width: 46, alignment: .trailing)
+                                }
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
             }
         }
-        .padding(14)
-        .background(BWPalette.cardBg, in: RoundedRectangle(cornerRadius: 14))
+        .background(
+            (isHovering && !isExpanded ? BWPalette.cardHoverBg : BWPalette.cardBg),
+            in: RoundedRectangle(cornerRadius: 11)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(BWPalette.hairline, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 11)
+                .strokeBorder(
+                    isExpanded ? Color.white.opacity(0.14) : BWPalette.hairline,
+                    lineWidth: 0.75
+                )
         )
     }
 
-    private var agentCountBadge: some View {
-        let active = m.agentCount > 0
-        let fg = active ? BWPalette.cpuCyan : BWPalette.textSecondary
-        let bg = active ? BWPalette.cpuCyan.opacity(0.14) : Color.white.opacity(0.05)
-        let border = active ? BWPalette.cpuCyan.opacity(0.42) : Color.white.opacity(0.14)
-
-        return Text("\(m.agentCount) \(m.agentCount == 1 ? "agent" : "agents")")
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(bg, in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: 0.75))
+    private func compactStat(label: String, value: String, tint: Color) -> some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(BWPalette.textMuted)
+            Text(value)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+        }
     }
 
-    private var cpuDetailLine: String {
-        if let load1 = m.load.first {
-            return String(format: "load %.2f", load1)
+    private func microBar(pct: Double, tint: Color) -> some View {
+        GeometryReader { geo in
+            let fraction = min(1.0, max(0.0, pct / 100.0))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.07))
+                if fraction > 0.005 {
+                    Capsule()
+                        .fill(tint.opacity(0.85))
+                        .frame(width: max(3, geo.size.width * CGFloat(fraction)))
+                }
+            }
         }
-        return "\(m.cpuCores) cores"
+        .frame(height: 3)
     }
 
     private func metricTile(
@@ -434,46 +533,46 @@ private struct HostCardView: View {
         history: [Double]
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(BWPalette.textSecondary)
 
                 Text(value)
-                    .font(.system(size: 21, weight: .semibold, design: .rounded))
+                    .font(.system(size: 20, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(BWPalette.textPrimary)
 
                 Text(subtitle)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(BWPalette.textSecondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 11)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 3)
 
             SparklineView(values: history, tint: tint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BWPalette.tileBg, in: RoundedRectangle(cornerRadius: 11))
-        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .background(BWPalette.tileBg, in: RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
-            RoundedRectangle(cornerRadius: 11)
+            RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(BWPalette.tileHairline, lineWidth: 0.75)
         )
     }
 
     private func progressBarRow(label: String, detail: String, pct: Double, tint: Color) -> some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 4) {
             HStack {
                 Text(label)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(BWPalette.textPrimary.opacity(0.88))
                 Spacer()
                 Text(detail)
-                    .font(.system(size: 11))
+                    .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(BWPalette.textSecondary)
             }
@@ -481,8 +580,7 @@ private struct HostCardView: View {
             GeometryReader { geo in
                 let fraction = min(1.0, max(0.0, pct / 100.0))
                 ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.08))
+                    Capsule().fill(Color.white.opacity(0.08))
                     if fraction > 0.005 {
                         Capsule()
                             .fill(tint)
@@ -490,7 +588,7 @@ private struct HostCardView: View {
                     }
                 }
             }
-            .frame(height: 5)
+            .frame(height: 4.5)
         }
     }
 
@@ -498,40 +596,33 @@ private struct HostCardView: View {
         let pillLabel = shortAgentKind(proc.kind)
         let color = agentColor(proc.kind)
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: 7) {
             Text(pillLabel)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(color)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
                 .background(color.opacity(0.14), in: Capsule())
-                .overlay(Capsule().strokeBorder(color.opacity(0.42), lineWidth: 0.75))
+                .overlay(Capsule().strokeBorder(color.opacity(0.42), lineWidth: 0.7))
 
-            HStack(spacing: 5) {
-                Text("CPU")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(BWPalette.textMuted)
-                Text(String(format: "%.1f%%", proc.cpuPct))
-                    .font(.system(size: 11, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(BWPalette.textPrimary.opacity(0.88))
-                Text("·")
-                    .foregroundStyle(BWPalette.textMuted)
-                Text(formatMemMb(proc.memMb))
-                    .font(.system(size: 11, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(BWPalette.textSecondary)
-            }
+            Text(String(format: "%.1f%%", proc.cpuPct))
+                .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(BWPalette.textPrimary.opacity(0.85))
+            Text("·")
+                .foregroundStyle(BWPalette.textMuted)
+            Text(formatMemMb(proc.memMb))
+                .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(BWPalette.textSecondary)
 
             Spacer()
 
-            if isExpanded {
-                Text(proc.name)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(BWPalette.textMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
+            Text(proc.name)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(BWPalette.textMuted)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
@@ -589,9 +680,9 @@ private struct SettingsView: View {
     @State private var launchAtLogin: Bool = ConfigStore.isLaunchAtLoginEnabled
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Connection & Display")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(BWPalette.textPrimary)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -684,7 +775,7 @@ private struct SettingsView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(16)
+        .padding(14)
         .onAppear {
             collectorUrl = model.config.collectorUrl
             token = model.config.token
