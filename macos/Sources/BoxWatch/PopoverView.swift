@@ -63,15 +63,6 @@ struct PopoverView: View {
             }
             .buttonStyle(.borderless)
             .help("Settings")
-
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.borderless)
-            .help("Quit BoxWatch")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -463,6 +454,10 @@ private struct SettingsView: View {
                 .font(.system(size: 11))
 
             HStack {
+                Button("Quit BoxWatch", role: .destructive) {
+                    NSApplication.shared.terminate(nil)
+                }
+                .font(.system(size: 11))
                 Spacer()
                 Button("Cancel") { onClose() }
                 Button("Save & Reconnect") {

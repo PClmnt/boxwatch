@@ -196,11 +196,19 @@ final class BoxWatchModel {
                 let ra = rank(a.id), rb = rank(b.id)
                 return ra != rb ? ra < rb : a.metrics.label < b.metrics.label
             }
+            let wasDisconnected = (self.lastSuccess == nil || self.errorMessage != nil)
             self.lastSuccess = Date()
             self.errorMessage = nil
+            if wasDisconnected {
+                let names = self.hosts.map(\.metrics.label).joined(separator: ", ")
+                NSLog("BoxWatch: connected (%d hosts: %@)", self.hosts.count, names)
+            }
         } catch is CancellationError {
             return
         } catch {
+            if self.errorMessage != error.localizedDescription {
+                NSLog("BoxWatch: refresh error: %@", error.localizedDescription)
+            }
             self.errorMessage = error.localizedDescription
         }
     }
