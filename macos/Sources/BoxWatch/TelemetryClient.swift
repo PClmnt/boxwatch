@@ -25,8 +25,13 @@ final class PinnedCertDelegate: NSObject, URLSessionDelegate, @unchecked Sendabl
             return nil
         }
         var items: CFArray?
-        let options: NSDictionary = [kSecImportExportPassphrase as String: ""]
-        let status = SecPKCS12Import(data as CFData, options, &items)
+        var status: OSStatus = errSecAuthFailed
+        for pass in ["boxwatch", ""] {
+            let options: NSDictionary = [kSecImportExportPassphrase as String: pass]
+            items = nil
+            status = SecPKCS12Import(data as CFData, options, &items)
+            if status == errSecSuccess { break }
+        }
         guard status == errSecSuccess,
               let arr = items as? [[String: Any]],
               let first = arr.first,
