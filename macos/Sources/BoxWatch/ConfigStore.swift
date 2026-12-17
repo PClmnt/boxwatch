@@ -1,19 +1,19 @@
 import Foundation
 
 enum MenuBarDisplayMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case iconOnly = "iconOnly"
     case cpu = "cpu"
     case ram = "ram"
     case both = "both"
-    case iconOnly = "iconOnly"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .iconOnly: return "Icon + Status Dot"
         case .cpu: return "CPU %"
         case .ram: return "RAM %"
         case .both: return "CPU + RAM"
-        case .iconOnly: return "Icon Only"
         }
     }
 }
@@ -32,7 +32,7 @@ struct BoxWatchConfig: Codable, Equatable, Sendable {
         certSha256: "",
         clientP12Path: nil,
         pollIntervalSec: 3,
-        menuBarMode: .both
+        menuBarMode: .iconOnly
     )
 }
 

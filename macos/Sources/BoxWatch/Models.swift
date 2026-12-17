@@ -146,6 +146,50 @@ struct HostMetrics: Codable, Sendable {
         return String(label.prefix(2)).uppercased()
     }
 
+    var shortTabTitle: String {
+        let lower = id.lowercased()
+        if lower.contains("omarchy") { return "Omarchy" }
+        if lower.contains("hetzner") { return "Hetzner" }
+        return label
+    }
+
+    var shortCpuName: String {
+        var s = cpuModel
+            .replacingOccurrences(of: "AMD ", with: "")
+            .replacingOccurrences(of: "Intel(R) Core(TM) ", with: "")
+            .replacingOccurrences(of: " 6-Core Processor", with: "")
+            .replacingOccurrences(of: " 8-Core Processor", with: "")
+            .replacingOccurrences(of: " 12-Core Processor", with: "")
+            .replacingOccurrences(of: " 16-Core Processor", with: "")
+            .replacingOccurrences(of: "-Genoa Processor", with: "")
+            .replacingOccurrences(of: " Processor", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > 18 {
+            s = String(s.prefix(18)).trimmingCharacters(in: .whitespaces)
+        }
+        return s.isEmpty ? "\(cpuCores)c" : s
+    }
+
+    var shortOsName: String {
+        os.replacingOccurrences(of: " LTS", with: "")
+            .replacingOccurrences(of: ".1", with: "")
+    }
+
+    var subtitleLine: String {
+        var parts: [String] = []
+        if let temp = cpuTempC {
+            parts.append(shortCpuName)
+            parts.append("\(cpuCores)c")
+            parts.append(String(format: "%.0f°C", temp))
+            parts.append("up \(formattedUptime)")
+        } else {
+            parts.append("\(shortCpuName) \(cpuCores)c")
+            parts.append(shortOsName)
+            parts.append(String(format: "%.1f MB RSS", daemonRssMb))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var memUsedGb: Double { Double(memUsedKb) / (1024.0 * 1024.0) }
     var memTotalGb: Double { Double(memTotalKb) / (1024.0 * 1024.0) }
     var memAvailGb: Double { Double(memAvailKb) / (1024.0 * 1024.0) }
